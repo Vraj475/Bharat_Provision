@@ -47,6 +47,9 @@ class _BillingProductPanelState extends ConsumerState<BillingProductPanel> {
   int? _selectedCategoryId;
   int _highlightedIndex = -1;
 
+  // Performance: Cache for product badge themes to avoid repeated string matching
+  final Map<int, ProductVisualTheme> _badgeThemeCache = {};
+
   @override
   void initState() {
     super.initState();
@@ -249,6 +252,12 @@ class _BillingProductPanelState extends ConsumerState<BillingProductPanel> {
   bool _isLowStock(Product item) =>
       item.stockQty > 0 && item.isLowStock;
 
+  // Performance: Get cached theme to avoid repeated string matching
+  ProductVisualTheme _getCachedTheme(Product item) {
+    final itemId = item.id ?? item.hashCode;
+    return _badgeThemeCache.putIfAbsent(itemId, () => getProductVisualTheme(item.nameGujarati));
+  }
+
   Widget _buildStockBadge(Product item) {
     if (_isOutOfStock(item)) {
       return Container(
@@ -305,6 +314,90 @@ class _BillingProductPanelState extends ConsumerState<BillingProductPanel> {
     }
 
     return const SizedBox.shrink();
+  }
+
+  // Performance: Build badge using cached theme - avoids repeated string matching
+  Widget _buildCachedProductBadge(Product item, ProductVisualTheme theme, {double size = 44}) {
+    final isOutOfStock = item.stockQty <= 0;
+    final isLowStock = !isOutOfStock && item.isLowStock;
+
+    final indicatorColor = isOutOfStock
+        ? const Color(0xFFDC2626)
+        : (isLowStock ? const Color(0xFFD97706) : const Color(0xFF16A34A));
+
+    return SizedBox(
+      width: size,
+      height: size,
+      child: Stack(
+        clipBehavior: Clip.none,
+        children: [
+          // Main realistic badge container
+          Container(
+            width: size,
+            height: size,
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: [
+                  theme.gradientStart,
+                  theme.gradientEnd,
+                ],
+              ),
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(
+                color: theme.borderColor.withValues(alpha: 0.45),
+                width: 1.4,
+              ),
+              boxShadow: [
+                BoxShadow(
+                  color: theme.shadowColor.withValues(alpha: 0.14),
+                  blurRadius: 4,
+                  offset: const Offset(0, 2),
+                ),
+                const BoxShadow(
+                  color: Colors.white,
+                  blurRadius: 1,
+                  offset: Offset(-0.5, -0.5),
+                ),
+              ],
+            ),
+            child: Center(
+              child: Icon(
+                theme.icon,
+                size: size * 0.52,
+                color: theme.iconColor,
+              ),
+            ),
+          ),
+
+          // Live stock status indicator dot on the badge
+          Positioned(
+            right: -2,
+            bottom: -2,
+            child: Container(
+              width: 11,
+              height: 11,
+              decoration: BoxDecoration(
+                color: indicatorColor,
+                shape: BoxShape.circle,
+                border: Border.all(
+                  color: Colors.white,
+                  width: 1.8,
+                ),
+                boxShadow: [
+                  BoxShadow(
+                    color: indicatorColor.withValues(alpha: 0.4),
+                    blurRadius: 3,
+                    offset: const Offset(0, 1),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
   }
 
   Widget _buildProductNameLine(Product item) {
@@ -678,10 +771,12 @@ class _BillingProductPanelState extends ConsumerState<BillingProductPanel> {
                     itemCount: displayItems.length,
                     itemBuilder: (ctx, i) {
                       final item = displayItems[i];
+                      // Performance: Use cached theme to avoid repeated string matching in getProductVisualTheme
+                      final cachedTheme = _getCachedTheme(item);
                       return Opacity(
                         opacity: _isOutOfStock(item) ? 0.5 : 1,
                         child: ListTile(
-                          leading: buildRealisticProductBadge(item, size: 40),
+                          leading: _buildCachedProductBadge(item, cachedTheme, size: 40),
                           title: _buildProductNameLine(item),
                           subtitle: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,

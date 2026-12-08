@@ -189,10 +189,11 @@ class KhataRepository {
           }
         } else {
           // FIFO: allocate payment across oldest unpaid bills for this customer
+          // Use id for ordering since bill_date can be manually edited
           final unpaidBillRows = await txn.rawQuery('''
             SELECT id, total_amount, paid_amount FROM bills
             WHERE customer_id = ? AND payment_status != 'paid' AND (total_amount - paid_amount) > 0.01
-            ORDER BY bill_date ASC, id ASC
+            ORDER BY id ASC
           ''', [customerId]);
 
           double remainingPayment = amount;
@@ -266,5 +267,325 @@ class KhataRepository {
       relatedBillId: billId,
       note: 'બીલથી ઉધાર',
     );
+  }
+
+  /// Reconciles customer balances between customers.total_outstanding and khata_entries.balance_after
+  /// Returns a list of discrepancies found and fixed
+  Future<List<BalanceDiscrepancy>> reconcileCustomerBalances({bool fixDiscrepancies = true}) async {
+    final db = await _dbHelper.database;
+    final discrepancies = <BalanceDiscrepancy>[];
+
+    return await db.transaction((txn) async {
+      // Get all active customers
+      final customers = await txn.query(
+        'customers',
+        columns: ['id', 'name_gujarati', 'name_english', 'total_outstanding'],
+        where: 'is_active = 1',
+      );
+
+      for (final customer in customers) {
+        final customerId = customer['id'] as int;
+        final customerName = (customer['name_gujarati'] as String?) ??
+                            (customer['name_english'] as String?) ??
+                            'Customer #$customerId';
+        final customerTableBalance = (customer['total_outstanding'] as num?)?.toDouble() ?? 0.0;
+
+        // Get balance from khata_entries (source of truth)
+        final khataEntries = await txn.rawQuery(
+          '''
+          SELECT balance_after FROM khata_entries
+          WHERE customer_id = ?
+          ORDER BY date_time DESC, id DESC
+          LIMIT 1
+          ''',
+          [customerId],
+        );
+
+        double khataEntriesBalance = 0.0;
+        if (khataEntries.isNotEmpty) {
+          khataEntriesBalance = (khataEntries.first['balance_after'] as num?)?.toDouble() ?? 0.0;
+        }
+
+        // Check for discrepancy (allow 0.01 tolerance for floating point precision)
+        final difference = (customerTableBalance - khataEntriesBalance).abs();
+        if (difference > 0.01) {
+          final discrepancy = BalanceDiscrepancy(
+            customerId: customerId,
+            customerName: customerName,
+            customerTableBalance: customerTableBalance,
+            khataEntriesBalance: khataEntriesBalance,
+            difference: customerTableBalance - khataEntriesBalance,
+            fixedAt: fixDiscrepancies ? DateTime.now() : null,
+          );
+          discrepancies.add(discrepancy);
+
+          // Fix the discrepancy if requested
+          if (fixDiscrepancies) {
+            await txn.rawUpdate(
+              'UPDATE customers SET total_outstanding = ? WHERE id = ?',
+              [khataEntriesBalance, customerId],
+            );
+          }
+        }
+      }
+
+      return discrepancies;
+    });
+  }
+
+  /// Validates that all customer balances are consistent
+  /// Returns true if all balances match, false if discrepancies exist
+  Future<bool> validateBalancesConsistency() async {
+    final discrepancies = await reconcileCustomerBalances(fixDiscrepancies: false);
+    return discrepancies.isEmpty;
+  }
+
+  /// Gets a detailed balance report for a customer showing both sources
+  Future<CustomerBalanceReport> getCustomerBalanceReport(int customerId) async {
+    final db = await _dbHelper.database;
+
+    final customer = await db.query(
+      'customers',
+      columns: ['id', 'name_gujarati', 'name_english', 'total_outstanding'],
+      where: 'id = ?',
+      whereArgs: [customerId],
+      limit: 1,
+    );
+
+    if (customer.isEmpty) {
+      throw ArgumentError('Customer not found: $customerId');
+    }
+
+    final customerName = (customer.first['name_gujarati'] as String?) ??
+                        (customer.first['name_english'] as String?) ??
+                        'Customer #$customerId';
+    final customerTableBalance = (customer.first['total_outstanding'] as num?)?.toDouble() ?? 0.0;
+
+    final khataEntries = await db.rawQuery(
+      '''
+      SELECT balance_after FROM khata_entries
+      WHERE customer_id = ?
+      ORDER BY date_time DESC, id DESC
+      LIMIT 1
+      ''',
+      [customerId],
+    );
+
+    double khataEntriesBalance = 0.0;
+    if (khataEntries.isNotEmpty) {
+      khataEntriesBalance = (khataEntries.first['balance_after'] as num?)?.toDouble() ?? 0.0;
+    }
+
+    final difference = (customerTableBalance - khataEntriesBalance).abs();
+    final isConsistent = difference <= 0.01;
+
+    return CustomerBalanceReport(
+      customerId: customerId,
+      customerName: customerName,
+      customerTableBalance: customerTableBalance,
+      khataEntriesBalance: khataEntriesBalance,
+      isConsistent: isConsistent,
+      difference: customerTableBalance - khataEntriesBalance,
+    );
+  }
+}
+
+/// Represents a stock quantity discrepancy
+class StockDiscrepancy {
+  final int productId;
+  final String productName;
+  final double currentStock;
+  final double calculatedStock;
+  final double difference;
+  final String issue;
+
+  StockDiscrepancy({
+    required this.productId,
+    required this.productName,
+    required this.currentStock,
+    required this.calculatedStock,
+    required this.difference,
+    required this.issue,
+  });
+
+  @override
+  String toString() {
+    return '$productName (ID: $productId) - Current: $currentStock, Expected: $calculatedStock, Diff: $difference ($issue)';
+  }
+
+  Map<String, dynamic> toMap() {
+    return {
+      'product_id': productId,
+      'product_name': productName,
+      'current_stock': currentStock,
+      'calculated_stock': calculatedStock,
+      'difference': difference,
+      'issue': issue,
+    };
+  }
+}
+
+/// Represents a bill payment status issue
+class PaymentStatusIssue {
+  final int billId;
+  final int billNumber;
+  final String? customerName;
+  final double totalAmount;
+  final double paidAmount;
+  final String currentStatus;
+  final String expectedStatus;
+  final String issue;
+
+  PaymentStatusIssue({
+    required this.billId,
+    required this.billNumber,
+    this.customerName,
+    required this.totalAmount,
+    required this.paidAmount,
+    required this.currentStatus,
+    required this.expectedStatus,
+    required this.issue,
+  });
+
+  @override
+  String toString() {
+    return 'Bill #$billNumber${customerName != null ? " ($customerName)" : ""} - '
+           'Total: ₹${totalAmount.toStringAsFixed(2)}, '
+           'Paid: ₹${paidAmount.toStringAsFixed(2)}, '
+           'Status: $currentStatus (Expected: $expectedStatus) - $issue';
+  }
+
+  Map<String, dynamic> toMap() {
+    return {
+      'bill_id': billId,
+      'bill_number': billNumber,
+      'customer_name': customerName,
+      'total_amount': totalAmount,
+      'paid_amount': paidAmount,
+      'current_status': currentStatus,
+      'expected_status': expectedStatus,
+      'issue': issue,
+    };
+  }
+}
+
+/// Represents a khata transaction chain break
+class KhataChainBreak {
+  final int customerId;
+  final String customerName;
+  final int entryId;
+  final double? previousBalance;
+  final double expectedBalance;
+  final double actualBalance;
+  final DateTime dateTime;
+  final String issue;
+
+  KhataChainBreak({
+    required this.customerId,
+    required this.customerName,
+    required this.entryId,
+    this.previousBalance,
+    required this.expectedBalance,
+    required this.actualBalance,
+    required this.dateTime,
+    required this.issue,
+  });
+
+  @override
+  String toString() {
+    return '$customerName (ID: $customerId) - Entry #$entryId at $dateTime - '
+           'Expected: ₹${expectedBalance.toStringAsFixed(2)}, '
+           'Actual: ₹${actualBalance.toStringAsFixed(2)} - $issue';
+  }
+
+  Map<String, dynamic> toMap() {
+    return {
+      'customer_id': customerId,
+      'customer_name': customerName,
+      'entry_id': entryId,
+      'previous_balance': previousBalance,
+      'expected_balance': expectedBalance,
+      'actual_balance': actualBalance,
+      'date_time': dateTime.toIso8601String(),
+      'issue': issue,
+    };
+  }
+}
+
+/// Represents a balance discrepancy between two data sources
+class BalanceDiscrepancy {
+  final int customerId;
+  final String customerName;
+  final double customerTableBalance;
+  final double khataEntriesBalance;
+  final double difference;
+  final DateTime? fixedAt;
+
+  BalanceDiscrepancy({
+    required this.customerId,
+    required this.customerName,
+    required this.customerTableBalance,
+    required this.khataEntriesBalance,
+    required this.difference,
+    this.fixedAt,
+  });
+
+  @override
+  String toString() {
+    final status = fixedAt != null ? '✓ Fixed' : '⚠ Not Fixed';
+    return '$status: $customerName (ID: $customerId) - '
+           'Customer Table: ₹${customerTableBalance.toStringAsFixed(2)}, '
+           'Khata Entries: ₹${khataEntriesBalance.toStringAsFixed(2)}, '
+           'Difference: ₹${difference.toStringAsFixed(2)}';
+  }
+
+  Map<String, dynamic> toMap() {
+    return {
+      'customer_id': customerId,
+      'customer_name': customerName,
+      'customer_table_balance': customerTableBalance,
+      'khata_entries_balance': khataEntriesBalance,
+      'difference': difference,
+      'fixed_at': fixedAt?.toIso8601String(),
+    };
+  }
+}
+
+/// Detailed balance report for a customer
+class CustomerBalanceReport {
+  final int customerId;
+  final String customerName;
+  final double customerTableBalance;
+  final double khataEntriesBalance;
+  final bool isConsistent;
+  final double difference;
+
+  CustomerBalanceReport({
+    required this.customerId,
+    required this.customerName,
+    required this.customerTableBalance,
+    required this.khataEntriesBalance,
+    required this.isConsistent,
+    required this.difference,
+  });
+
+  @override
+  String toString() {
+    final status = isConsistent ? '✓ Consistent' : '⚠ Inconsistent';
+    return '$status: $customerName (ID: $customerId)\n'
+           '  Customer Table Balance: ₹${customerTableBalance.toStringAsFixed(2)}\n'
+           '  Khata Entries Balance: ₹${khataEntriesBalance.toStringAsFixed(2)}\n'
+           '  Difference: ₹${difference.toStringAsFixed(2)}';
+  }
+
+  Map<String, dynamic> toMap() {
+    return {
+      'customer_id': customerId,
+      'customer_name': customerName,
+      'customer_table_balance': customerTableBalance,
+      'khata_entries_balance': khataEntriesBalance,
+      'is_consistent': isConsistent,
+      'difference': difference,
+    };
   }
 }

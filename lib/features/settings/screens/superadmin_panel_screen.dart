@@ -185,6 +185,28 @@ class _ModuleManagerTab extends ConsumerWidget {
                 ],
               ),
             ),
+            const SizedBox(height: 24),
+            const Text(
+              'ડેટા મેનેજમેન્ટ',
+              style: TextStyle(
+                fontSize: 18,
+                fontWeight: FontWeight.bold,
+                color: Colors.blue,
+              ),
+            ),
+            const SizedBox(height: 8),
+            Card(
+              elevation: 2,
+              child: ListTile(
+                leading: const Icon(Icons.balance, color: Colors.orange),
+                title: const Text('Balance Reconciliation'),
+                subtitle: const Text('Check & fix customer balance discrepancies\nખાતા બેલેન્સ ચકાસણી'),
+                trailing: const Icon(Icons.arrow_forward_ios),
+                onTap: () {
+                  context.push(AppRouter.balanceReconciliation);
+                },
+              ),
+            ),
           ],
         );
       },

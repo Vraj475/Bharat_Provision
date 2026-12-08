@@ -21,13 +21,13 @@ class ReportRepository {
       '''
       SELECT
         COUNT(*) as bill_count,
-        COALESCE(SUM(total_amount), 0) - COALESCE((SELECT SUM(total_return_value) FROM returns WHERE DATE(return_date) >= ? AND DATE(return_date) <= ?), 0) as total_sales,
+        COALESCE(SUM(total_amount), 0) as total_sales,
         COALESCE(AVG(total_amount), 0) as avg_bill
       FROM bills
-      WHERE DATE(COALESCE(bill_date, created_at)) >= ? 
+      WHERE DATE(COALESCE(bill_date, created_at)) >= ?
         AND DATE(COALESCE(bill_date, created_at)) <= ?
       ''',
-      [startDateStr, endDateStr, startDateStr, endDateStr],
+      [startDateStr, endDateStr],
     );
     final row = result.first;
     return SalesSummary(
@@ -88,7 +88,7 @@ class ReportRepository {
       SELECT COALESCE(SUM(amount), 0) as expenses
       FROM expenses
       WHERE DATE(expense_date) = ?
-        AND (created_by IS NULL OR (created_by != 'return' AND created_by != 'replace'))
+        AND (created_by IS NULL OR created_by NOT IN ('return', 'replace', 'stock_purchase', 'purchase_module'))
       ''',
       [todayStr],
     );
@@ -209,7 +209,7 @@ class ReportRepository {
       FROM expenses e
       LEFT JOIN expense_accounts ea ON e.expense_account_id = ea.id
       WHERE DATE(e.expense_date) >= ? AND DATE(e.expense_date) <= ?
-        AND (e.created_by IS NULL OR (e.created_by != 'return' AND e.created_by != 'replace'))
+        AND (e.created_by IS NULL OR e.created_by NOT IN ('return', 'replace', 'stock_purchase', 'purchase_module'))
       GROUP BY COALESCE(ea.account_name_gujarati, 'Other')
       ''',
       [startDateStr, endDateStr],
@@ -285,7 +285,7 @@ class ReportRepository {
         COALESCE(SUM(amount), 0) as expenses
       FROM expenses
       WHERE DATE(expense_date) >= ? AND DATE(expense_date) <= ?
-        AND (created_by IS NULL OR (created_by != 'return' AND created_by != 'replace'))
+        AND (created_by IS NULL OR created_by NOT IN ('return', 'replace', 'stock_purchase', 'purchase_module'))
       GROUP BY DATE(expense_date)
       ''',
       [startDateStr, endDateStr],
@@ -341,67 +341,70 @@ class ReportRepository {
     final dateStr = DateFormat('yyyy-MM-dd').format(date);
     final db = await _dbHelper.database;
 
-    final billsResult = await db.rawQuery(
-      '''
-      SELECT * FROM bills
-      WHERE DATE(COALESCE(bill_date, created_at)) = ?
-      ORDER BY id DESC
-      ''',
-      [dateStr],
-    );
-    final bills = billsResult.map((row) => Bill.fromMap(row)).toList();
-    final billCount = bills.length;
+    // Use a read transaction for consistent snapshot
+    return db.transaction((txn) async {
+      final billsResult = await txn.rawQuery(
+        '''
+        SELECT * FROM bills
+        WHERE DATE(COALESCE(bill_date, created_at)) = ?
+        ORDER BY id DESC
+        ''',
+        [dateStr],
+      );
+      final bills = billsResult.map((row) => Bill.fromMap(row)).toList();
+      final billCount = bills.length;
 
-    final salesByMode = <String, double>{};
-    for (final bill in bills) {
-      final rawMode = (bill.paymentMode ?? '').trim().toLowerCase();
-      final mode = rawMode.isEmpty ? 'cash' : rawMode;
-      salesByMode[mode] = (salesByMode[mode] ?? 0.0) + bill.totalAmount;
-    }
-
-    final expensesResult = await db.rawQuery(
-      '''
-      SELECT COALESCE(ea.account_name_gujarati, 'Other') as name, SUM(e.amount) as amount
-      FROM expenses e
-      LEFT JOIN expense_accounts ea ON e.expense_account_id = ea.id
-      WHERE DATE(e.expense_date) = ?
-        AND (e.created_by IS NULL OR (e.created_by != 'return' AND e.created_by != 'replace'))
-      GROUP BY COALESCE(ea.account_name_gujarati, 'Other')
-      ''',
-      [dateStr],
-    );
-    final expensesByCategory = <String, double>{};
-    for (final row in expensesResult) {
-      if (row['name'] != null) {
-        expensesByCategory[row['name'] as String] =
-            (row['amount'] as num?)?.toDouble() ?? 0;
+      final salesByMode = <String, double>{};
+      for (final bill in bills) {
+        final rawMode = (bill.paymentMode ?? '').trim().toLowerCase();
+        final mode = rawMode.isEmpty ? 'cash' : rawMode;
+        salesByMode[mode] = (salesByMode[mode] ?? 0.0) + bill.totalAmount;
       }
-    }
 
-    final returnsResult = await db.rawQuery(
-      '''
-      SELECT COALESCE(SUM(total_return_value), 0) as returns
-      FROM returns
-      WHERE DATE(return_date) = ?
-      ''',
-      [dateStr],
-    );
-    final totalReturns = (returnsResult.first['returns'] as num?)?.toDouble() ?? 0.0;
+      final expensesResult = await txn.rawQuery(
+        '''
+        SELECT COALESCE(ea.account_name_gujarati, 'Other') as name, SUM(e.amount) as amount
+        FROM expenses e
+        LEFT JOIN expense_accounts ea ON e.expense_account_id = ea.id
+        WHERE DATE(e.expense_date) = ?
+          AND (e.created_by IS NULL OR e.created_by NOT IN ('return', 'replace', 'stock_purchase', 'purchase_module'))
+        GROUP BY COALESCE(ea.account_name_gujarati, 'Other')
+        ''',
+        [dateStr],
+      );
+      final expensesByCategory = <String, double>{};
+      for (final row in expensesResult) {
+        if (row['name'] != null) {
+          expensesByCategory[row['name'] as String] =
+              (row['amount'] as num?)?.toDouble() ?? 0;
+        }
+      }
 
-    final totalSales = bills.fold<double>(0.0, (sum, b) => sum + b.totalAmount);
-    final totalExpenses = expensesByCategory.values.fold(0.0, (a, b) => a + b);
-    final netPL = totalSales - totalExpenses - totalReturns;
+      final returnsResult = await txn.rawQuery(
+        '''
+        SELECT COALESCE(SUM(total_return_value), 0) as returns
+        FROM returns
+        WHERE DATE(return_date) = ?
+        ''',
+        [dateStr],
+      );
+      final totalReturns = (returnsResult.first['returns'] as num?)?.toDouble() ?? 0.0;
 
-    return DailyReportData(
-      billCount: billCount,
-      totalSales: totalSales,
-      salesByMode: salesByMode,
-      expensesByCategory: expensesByCategory,
-      totalExpenses: totalExpenses,
-      totalReturns: totalReturns,
-      netPL: netPL,
-      bills: bills,
-    );
+      final totalSales = bills.fold<double>(0.0, (sum, b) => sum + b.totalAmount);
+      final totalExpenses = expensesByCategory.values.fold(0.0, (a, b) => a + b);
+      final netPL = totalSales - totalExpenses - totalReturns;
+
+      return DailyReportData(
+        billCount: billCount,
+        totalSales: totalSales,
+        salesByMode: salesByMode,
+        expensesByCategory: expensesByCategory,
+        totalExpenses: totalExpenses,
+        totalReturns: totalReturns,
+        netPL: netPL,
+        bills: bills,
+      );
+    });
   }
 }
 

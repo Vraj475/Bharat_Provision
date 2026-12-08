@@ -14,7 +14,7 @@ class DatabaseHelper {
 
   static final DatabaseHelper instance = DatabaseHelper._internal();
 
-  static const int schemaVersion = 3;
+  static const int schemaVersion = 4;
   static const String dbFileName = 'kirana.db';
 
   Database? _db;
@@ -51,10 +51,9 @@ class DatabaseHelper {
             await _insertDefaultData(db);
           },
           onUpgrade: (db, oldVersion, newVersion) async {
-            await _createSchema(db);
+            await _performMigration(db, oldVersion, newVersion);
           },
           onOpen: (db) async {
-            await _createSchema(db);
             await insertDefaultExpenseAccounts(db);
           },
         );
@@ -76,17 +75,15 @@ class DatabaseHelper {
               await _insertDefaultData(db);
             },
             onUpgrade: (db, oldVersion, newVersion) async {
-              await _createSchema(db);
+              await _performMigration(db, oldVersion, newVersion);
             },
             onOpen: (db) async {
-              await _createSchema(db);
               await insertDefaultExpenseAccounts(db);
             },
           ),
         );
       }
 
-      await _createSchema(db);
       await insertDefaultExpenseAccounts(db);
       return db;
     } catch (e, st) {
@@ -107,6 +104,43 @@ class DatabaseHelper {
     } catch (e, st) {
       throw ErrorHandler.handle(e, st, context: context);
     }
+  }
+
+  /// Proper migration handler - performs actual schema changes based on version
+  Future<void> _performMigration(dynamic db, int oldVersion, int newVersion) async {
+    // Migration from version 1 to 2
+    if (oldVersion < 2) {
+      // Add any columns that were added in v2
+      // Example: await db.execute('ALTER TABLE products ADD COLUMN new_field TEXT');
+    }
+
+    // Migration from version 2 to 3
+    if (oldVersion < 3) {
+      // Add any columns that were added in v3
+      // Example: await db.execute('ALTER TABLE bills ADD COLUMN payment_status TEXT');
+    }
+
+    // Migration from version 3 to 4 (Architectural fixes for data consistency)
+    if (oldVersion < 4) {
+      // Add is_modified and modified_at columns to bills table for immutability tracking
+      try {
+        await db.execute('ALTER TABLE bills ADD COLUMN is_modified INTEGER DEFAULT 0;');
+      } catch (_) {
+        // Column already exists
+      }
+
+      try {
+        await db.execute('ALTER TABLE bills ADD COLUMN modified_at TEXT;');
+      } catch (_) {
+        // Column already exists
+      }
+
+      // Apply data consistency triggers
+      await _applyDataConsistencyTriggers(db);
+    }
+
+    // After all migrations, ensure schema is complete with CREATE IF NOT EXISTS
+    await _createSchema(db);
   }
 
   Future<void> _createSchema(dynamic db) async {
@@ -495,6 +529,85 @@ class DatabaseHelper {
     } catch (_) {
       // Column already exists
     }
+
+    // Apply data consistency triggers on schema creation
+    await _applyDataConsistencyTriggers(db);
+  }
+
+  /// Applies database triggers for automatic data consistency enforcement
+  /// Addresses architectural bugs #49-52
+  Future<void> _applyDataConsistencyTriggers(dynamic db) async {
+    // Bug #49: Khata balance synchronization
+    // Automatically sync customers.total_outstanding with khata_entries.balance_after
+    await db.execute('''
+      CREATE TRIGGER IF NOT EXISTS sync_customer_balance_after_khata_insert
+      AFTER INSERT ON khata_entries
+      BEGIN
+        UPDATE customers
+        SET total_outstanding = NEW.balance_after
+        WHERE id = NEW.customer_id;
+      END;
+    ''');
+
+    await db.execute('''
+      CREATE TRIGGER IF NOT EXISTS sync_customer_balance_after_khata_update
+      AFTER UPDATE ON khata_entries
+      BEGIN
+        UPDATE customers
+        SET total_outstanding = NEW.balance_after
+        WHERE id = NEW.customer_id;
+      END;
+    ''');
+
+    // Bug #51: Payment status as computed field
+    // Automatically update bills.payment_status when paid_amount changes
+    await db.execute('''
+      CREATE TRIGGER IF NOT EXISTS update_bill_payment_status
+      AFTER UPDATE OF paid_amount ON bills
+      WHEN NEW.paid_amount != OLD.paid_amount
+      BEGIN
+        UPDATE bills
+        SET payment_status = CASE
+          WHEN NEW.paid_amount >= (NEW.total_amount - 0.01) THEN 'paid'
+          WHEN NEW.paid_amount > 0.01 THEN 'partial'
+          ELSE 'unpaid'
+        END
+        WHERE id = NEW.id;
+      END;
+    ''');
+
+    // Bug #52: Track bill modifications for immutability audit trail
+    // Note: This trigger tracks modifications but allows them (soft immutability)
+    // Returns and adjustments should be preferred, but direct edits are logged
+    await db.execute('''
+      CREATE TRIGGER IF NOT EXISTS track_bill_modifications
+      AFTER UPDATE ON bills
+      WHEN (OLD.total_amount != NEW.total_amount
+         OR OLD.subtotal != NEW.subtotal
+         OR OLD.gst_amount != NEW.gst_amount)
+         AND (OLD.is_modified IS NULL OR OLD.is_modified = 0)
+      BEGIN
+        UPDATE bills
+        SET is_modified = 1,
+            modified_at = datetime('now')
+        WHERE id = NEW.id;
+      END;
+    ''');
+
+    // Create view for Bug #50: Stock quantity verification
+    await db.execute('''
+      CREATE VIEW IF NOT EXISTS v_product_stock_calculated AS
+      SELECT
+        p.id as product_id,
+        p.name_gujarati,
+        p.stock_qty as current_stock,
+        COALESCE(SUM(sl.qty_change), 0) as calculated_stock,
+        (p.stock_qty - COALESCE(SUM(sl.qty_change), 0)) as discrepancy
+      FROM products p
+      LEFT JOIN stock_log sl ON sl.product_id = p.id
+      WHERE p.is_active = 1
+      GROUP BY p.id, p.name_gujarati, p.stock_qty;
+    ''');
   }
 
   Future<void> _insertDefaultData(dynamic db) async {

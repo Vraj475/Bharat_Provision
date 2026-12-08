@@ -320,21 +320,39 @@ class PurchaseRepository {
   }
 
   Future<String> _generatePurchaseNoInTxn(Transaction txn) async {
-    final rows = await txn.rawQuery(
-      'SELECT purchase_no FROM purchases ORDER BY id DESC LIMIT 1',
-    );
-    if (rows.isEmpty) {
-      return 'PUR-0001';
+    // Try to generate unique purchase number with retry logic
+    for (int attempt = 0; attempt < 3; attempt++) {
+      final rows = await txn.rawQuery(
+        'SELECT purchase_no FROM purchases ORDER BY id DESC LIMIT 1',
+      );
+      String newNo;
+      if (rows.isEmpty) {
+        newNo = 'PUR-0001';
+      } else {
+        final lastNo = rows.first['purchase_no'] as String? ?? '';
+        final match = RegExp(r'PUR-(\d+)').firstMatch(lastNo);
+        if (match != null) {
+          final numVal = int.tryParse(match.group(1)!) ?? 0;
+          newNo = 'PUR-${(numVal + 1).toString().padLeft(4, '0')}';
+        } else {
+          final countResult = await txn.rawQuery('SELECT COUNT(*) as count FROM purchases');
+          final count = (countResult.first['count'] as int? ?? 0) + 1;
+          newNo = 'PUR-${count.toString().padLeft(4, '0')}';
+        }
+      }
+
+      // Verify uniqueness
+      final exists = await txn.rawQuery(
+        'SELECT 1 FROM purchases WHERE purchase_no = ? LIMIT 1',
+        [newNo],
+      );
+      if (exists.isEmpty) {
+        return newNo;
+      }
+      // If exists (race condition), loop and try again
     }
-    final lastNo = rows.first['purchase_no'] as String? ?? '';
-    final match = RegExp(r'PUR-(\d+)').firstMatch(lastNo);
-    if (match != null) {
-      final numVal = int.tryParse(match.group(1)!) ?? 0;
-      return 'PUR-${(numVal + 1).toString().padLeft(4, '0')}';
-    }
-    final countResult = await txn.rawQuery('SELECT COUNT(*) as count FROM purchases');
-    final count = (countResult.first['count'] as int? ?? 0) + 1;
-    return 'PUR-${count.toString().padLeft(4, '0')}';
+    // Fallback with timestamp to guarantee uniqueness
+    return 'PUR-${DateTime.now().millisecondsSinceEpoch.toString().padLeft(13, '0')}';
   }
 
   /// Updates sell price for a product (e.g. after price alert approval)
@@ -477,6 +495,7 @@ class PurchaseRepository {
   }
 
   /// Safely deletes a purchase and reverts stock changes
+  /// Prevents negative stock and only restores prices if no subsequent purchases
   Future<void> deletePurchase(int purchaseId) async {
     final db = await _db;
     final now = DateTime.now().toIso8601String();
@@ -489,6 +508,12 @@ class PurchaseRepository {
         whereArgs: [purchaseId],
       );
 
+      // Get purchase date to check for subsequent purchases
+      final pRow = await txn.query('purchases', where: 'id = ?', whereArgs: [purchaseId]);
+      final purchaseDate = pRow.isNotEmpty
+          ? (pRow.first['purchase_date'] as String? ?? '')
+          : '';
+
       for (final item in items) {
         final productId = (item['product_id'] as int?) ?? 0;
         if (productId == 0) continue;
@@ -496,20 +521,43 @@ class PurchaseRepository {
         final oldCostPrice = (item['old_cost_price'] as num?)?.toDouble() ?? 0.0;
         final oldSellPrice = (item['old_sell_price'] as num?)?.toDouble() ?? 0.0;
 
-        // Fetch current stock
+        // Fetch current product state
         final pRows = await txn.query('products', where: 'id = ?', whereArgs: [productId]);
         if (pRows.isNotEmpty) {
           final curStock = (pRows.first['stock_qty'] as num?)?.toDouble() ?? 0.0;
+
+          // Only revert stock if we have enough (don't create negative stock)
           final revertedStock = (curStock - qty).clamp(0.0, double.infinity);
+
+          // Check if there were subsequent purchases for this product
+          final subsequentPurchases = await txn.rawQuery(
+            '''
+            SELECT COUNT(*) as cnt
+            FROM purchase_items pi
+            JOIN purchases p ON pi.purchase_id = p.id
+            WHERE pi.product_id = ? AND p.purchase_date > ?
+            ''',
+            [productId, purchaseDate],
+          );
+
+          final hasSubsequentPurchases = (subsequentPurchases.first['cnt'] as int? ?? 0) > 0;
+
+          // Prepare update map - only restore prices if no subsequent purchases
+          final updateMap = <String, dynamic>{
+            'stock_qty': revertedStock,
+            'updated_at': now,
+          };
+
+          if (!hasSubsequentPurchases && oldCostPrice > 0) {
+            updateMap['buy_price'] = oldCostPrice;
+          }
+          if (!hasSubsequentPurchases && oldSellPrice > 0) {
+            updateMap['sell_price'] = oldSellPrice;
+          }
 
           await txn.update(
             'products',
-            {
-              'stock_qty': revertedStock,
-              'buy_price': oldCostPrice,
-              'sell_price': oldSellPrice,
-              'updated_at': now,
-            },
+            updateMap,
             where: 'id = ?',
             whereArgs: [productId],
           );
@@ -531,7 +579,6 @@ class PurchaseRepository {
       );
 
       // 4. Delete related expense
-      final pRow = await txn.query('purchases', where: 'id = ?', whereArgs: [purchaseId]);
       if (pRow.isNotEmpty) {
         final pNo = pRow.first['purchase_no'] as String?;
         if (pNo != null && pNo.isNotEmpty) {

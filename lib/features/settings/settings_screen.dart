@@ -224,6 +224,24 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               ),
               const SizedBox(height: 20),
               const Text(
+                'Data Management',
+                style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+              ),
+              const SizedBox(height: 10),
+              Card(
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: ListTile(
+                  leading: const Icon(Icons.balance, color: Colors.orange),
+                  title: const Text('Balance Reconciliation'),
+                  subtitle: const Text('Check & fix customer balance discrepancies\nખાતા બેલેન્સ ચકાસણી'),
+                  trailing: const Icon(Icons.arrow_forward_ios, size: 16),
+                  onTap: () => context.push(AppRouter.balanceReconciliation),
+                ),
+              ),
+              const SizedBox(height: 20),
+              const Text(
                 'Security Settings',
                 style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
               ),

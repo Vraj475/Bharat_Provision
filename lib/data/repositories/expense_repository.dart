@@ -67,7 +67,7 @@ class ExpenseRepository {
           : expense.expenseDate;
 
       await txn.insert('khata_ledger', {
-        'entry_type': 'expense',
+        'entry_type': 'debit',
         'account_name': accountName,
         'customer_id': null,
         'amount': expense.amount,
@@ -142,7 +142,7 @@ class ExpenseRepository {
 
       if (updatedCount == 0) {
         await txn.insert('khata_ledger', {
-          'entry_type': 'expense',
+          'entry_type': 'debit',
           'account_name': accountName,
           'customer_id': null,
           'amount': expense.amount,

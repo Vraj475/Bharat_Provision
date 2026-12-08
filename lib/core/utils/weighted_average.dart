@@ -16,14 +16,14 @@ class WeightedAverageCalculator {
     required double newCost,
   }) {
     if (newQty <= 0) return oldCost;
-    if (oldQty <= 0) return double.parse(newCost.toStringAsFixed(2));
+    if (oldQty <= 0) return (newCost * 100).round() / 100;
 
     final totalQty = oldQty + newQty;
-    if (totalQty <= 0) return double.parse(newCost.toStringAsFixed(2));
+    if (totalQty <= 0) return (newCost * 100).round() / 100;
 
     final totalValue = (oldQty * oldCost) + (newQty * newCost);
     final avgCost = totalValue / totalQty;
-    return double.parse(avgCost.toStringAsFixed(2));
+    return (avgCost * 100).round() / 100;
   }
 
   /// Calculates the percentage change from [oldCost] to [newCost].
@@ -62,9 +62,9 @@ class WeightedAverageCalculator {
     if (oldCost > 0 && oldSell > 0) {
       final marginRatio = oldSell / oldCost;
       final suggested = newCost * marginRatio;
-      return double.parse(suggested.toStringAsFixed(2));
+      return (suggested * 100).round() / 100;
     }
     // Default 20% markup if previous prices were zero
-    return double.parse((newCost * 1.20).toStringAsFixed(2));
+    return ((newCost * 1.20) * 100).round() / 100;
   }
 }

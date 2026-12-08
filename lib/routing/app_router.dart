@@ -32,6 +32,7 @@ import '../features/settings/screens/pin_entry_screen.dart';
 import '../features/settings/screens/superadmin_panel_screen.dart';
 import '../features/settings/screens/expense_accounts_manager_screen.dart';
 import '../features/settings/screens/transliteration_dictionary_screen.dart';
+import '../features/settings/screens/balance_reconciliation_screen.dart';
 import '../shared/models/product_model.dart';
 import '../features/dashboard/dashboard_screen.dart';
 import '../features/reports/pl_report_screen.dart';
@@ -347,6 +348,10 @@ final appRouter = GoRouter(
         child: TransliterationDictionaryScreen(),
       ),
     ),
+    GoRoute(
+      path: AppRouter.balanceReconciliation,
+      builder: (context, state) => const BalanceReconciliationScreen(),
+    ),
   ],
 );
 
@@ -387,6 +392,7 @@ class AppRouter {
   static const String superadminPanel = '/settings/superadmin';
   static const String expenseAccounts = '/settings/expense-accounts';
   static const String transliterationDict = '/settings/transliteration';
+  static const String balanceReconciliation = '/settings/balance-reconciliation';
 
   static List<String> _mainRoutesForRole(String role) {
     final isAdmin = role == 'admin' || role == 'superadmin';

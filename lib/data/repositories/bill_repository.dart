@@ -75,7 +75,9 @@ class BillRepository {
         }
       }
 
+      // Generate bill number atomically within the same transaction
       final billNumber = await _nextBillNumberInTransaction(txn);
+      await _setBillCounter(txn, billNumber + 1);
       final itemTable = await _resolveItemTable(txn);
       final itemStockColumn = await _firstExistingColumn(txn, itemTable, [
         'current_stock',
@@ -270,10 +272,28 @@ class BillRepository {
         }
 
         if (itemStockColumn != null) {
-          await txn.rawUpdate(
-            'UPDATE $itemTable SET $itemStockColumn = COALESCE($itemStockColumn, 0) - ? WHERE id = ?',
-            [deductQty, i.productId],
+          final rowsAffected = await txn.rawUpdate(
+            'UPDATE $itemTable SET $itemStockColumn = COALESCE($itemStockColumn, 0) - ? WHERE id = ? AND COALESCE($itemStockColumn, 0) >= ?',
+            [deductQty, i.productId, deductQty],
           );
+
+          // If no rows were updated, stock was insufficient
+          if (rowsAffected == 0) {
+            // Re-check to give accurate error message
+            final recheck = await txn.query(
+              itemTable,
+              columns: [itemStockColumn],
+              where: 'id = ?',
+              whereArgs: [i.productId],
+              limit: 1,
+            );
+            final actualStock = recheck.isNotEmpty
+                ? ((recheck.first[itemStockColumn] as num?)?.toDouble() ?? 0.0)
+                : 0.0;
+            throw ArgumentError(
+              'સ્ટોક અપર્યાપ્ત છે (ઉપલબ્ધ: $actualStock, માંગેલ: $deductQty)',
+            );
+          }
         }
 
         if (hasStockLog) {
@@ -440,11 +460,19 @@ class BillRepository {
     for (final row in tables) {
       final tableName = row['name']?.toString() ?? '';
       _existingTables.add(tableName);
-      
+
       final columns = await db.rawQuery('PRAGMA table_info($tableName)');
       _tableColumns[tableName] = columns.map((c) => c['name']?.toString() ?? '').toSet();
     }
     _schemaIntrospected = true;
+  }
+
+  /// Resets the schema introspection cache.
+  /// Call this after running database migrations or schema changes at runtime.
+  void resetSchemaCache() {
+    _schemaIntrospected = false;
+    _existingTables.clear();
+    _tableColumns.clear();
   }
 
   Future<bool> _tableExists(DatabaseExecutor db, String tableName) async {
@@ -624,5 +652,85 @@ class BillRepository {
       [startIso, endIso],
     );
     return result.first['cnt'] as int? ?? 0;
+  }
+
+  /// Get all bills that have been modified after creation
+  /// Part of architectural fix #52 (immutable bills pattern)
+  Future<List<Map<String, dynamic>>> getModifiedBills() async {
+    final db = await _db;
+
+    try {
+      return await db.rawQuery('''
+        SELECT
+          id,
+          bill_number,
+          customer_name_snapshot,
+          bill_date,
+          total_amount,
+          payment_status,
+          modified_at,
+          created_at
+        FROM bills
+        WHERE is_modified = 1
+        ORDER BY modified_at DESC
+      ''');
+    } catch (e) {
+      // Column might not exist in older schema versions
+      return [];
+    }
+  }
+
+  /// Get count of modified bills
+  Future<int> getModifiedBillsCount() async {
+    final db = await _db;
+
+    try {
+      final result = await db.rawQuery('''
+        SELECT COUNT(*) as count
+        FROM bills
+        WHERE is_modified = 1
+      ''');
+      return (result.first['count'] as int?) ?? 0;
+    } catch (e) {
+      return 0;
+    }
+  }
+
+  /// Check if a specific bill has been modified
+  Future<bool> isBillModified(int billId) async {
+    final db = await _db;
+
+    try {
+      final result = await db.query(
+        'bills',
+        columns: ['is_modified', 'modified_at'],
+        where: 'id = ?',
+        whereArgs: [billId],
+      );
+
+      if (result.isEmpty) return false;
+      return ((result.first['is_modified'] as int?) ?? 0) == 1;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  /// Get modification audit trail for a specific bill
+  Future<Map<String, dynamic>?> getBillModificationInfo(int billId) async {
+    final db = await _db;
+
+    try {
+      final result = await db.query(
+        'bills',
+        columns: ['id', 'bill_number', 'is_modified', 'modified_at', 'created_at'],
+        where: 'id = ?',
+        whereArgs: [billId],
+      );
+
+      if (result.isEmpty) return null;
+      return result.first;
+    } catch (e) {
+      return null;
+    }
   }
 }

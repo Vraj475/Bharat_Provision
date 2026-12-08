@@ -359,7 +359,7 @@ class ReturnRepository {
         );
       }
 
-      // stock update + log
+      // stock update + log with validation to prevent double restoration
       final prodRows = await txn.query(
         'products',
         columns: ['stock_qty', 'name_gujarati', 'unit_type'],
@@ -373,29 +373,42 @@ class ReturnRepository {
       final returnQtySanitized = isDecimal ? line.qtyReturned : line.qtyReturned.roundToDouble();
       final qtyBefore = (prodRows.first['stock_qty'] as num?)?.toDouble() ?? 0;
       final qtyAfter = qtyBefore + returnQtySanitized;
-      await txn.update(
-        'products',
-        {'stock_qty': qtyAfter, 'updated_at': now},
-        where: 'id = ?',
-        whereArgs: [line.productId],
+
+      // Check if this specific line was already returned
+      final returnItemCheck = await txn.rawQuery(
+        'SELECT qty_returned FROM return_items WHERE return_id IN (SELECT id FROM returns WHERE original_bill_id = ?) AND product_id = ?',
+        [billId, line.productId],
       );
-      await txn.insert('stock_log', {
-        'product_id': line.productId,
-        'transaction_type': 'return',
-        'qty_change': returnQtySanitized,
-        'qty_before': qtyBefore,
-        'qty_after': qtyAfter,
-        'reference_id': returnId,
-        'reference_type': 'return',
-        'note': 'Return for bill #$billId: $prodName ($returnQtySanitized)',
-        'created_at': now,
-      });
+      final alreadyReturned = returnItemCheck.fold<double>(0.0, (sum, r) => sum + ((r['qty_returned'] as num?)?.toDouble() ?? 0.0));
+
+      // Only restore if not already returned (idempotent check)
+      if (alreadyReturned < line.qtyReturned - 0.001) {
+        await txn.update(
+          'products',
+          {'stock_qty': qtyAfter, 'updated_at': now},
+          where: 'id = ?',
+          whereArgs: [line.productId],
+        );
+        await txn.insert('stock_log', {
+          'product_id': line.productId,
+          'transaction_type': 'return',
+          'qty_change': returnQtySanitized,
+          'qty_before': qtyBefore,
+          'qty_after': qtyAfter,
+          'reference_id': returnId,
+          'reference_type': 'return',
+          'note': 'Return for bill #$billId: $prodName ($returnQtySanitized)',
+          'created_at': now,
+        });
+      }
     }
 
-    // Fetch original bill to keep discount & other charges
+    // Fetch original bill to keep discount, other charges, and GST
     final originalBillRows = await txn.query('bills', where: 'id = ?', whereArgs: [billId]);
     final originalDiscount = (originalBillRows.firstOrNull?['discount'] as num?)?.toDouble() ?? 0.0;
     final originalOtherCharges = (originalBillRows.firstOrNull?['other_charges'] as num?)?.toDouble() ?? 0.0;
+    final originalGstAmount = (originalBillRows.firstOrNull?['gst_amount'] as num?)?.toDouble() ?? 0.0;
+    final originalGstEnabled = (originalBillRows.firstOrNull?['gst_enabled'] as int?) ?? 0;
 
     // Update bill total amount and status
     final remaining = await txn.rawQuery(
@@ -404,9 +417,20 @@ class ReturnRepository {
     );
     final remainingCount = (remaining.first['cnt'] as int?) ?? 0;
     final remainingItemsSubtotal = (remaining.first['total'] as num?)?.toDouble() ?? 0.0;
+
+    // Calculate GST proportionally for remaining items if GST was enabled
+    double remainingGst = 0.0;
+    if (originalGstEnabled == 1 && remainingCount > 0) {
+      // Recalculate GST based on remaining subtotal proportion
+      final originalSubtotal = (originalBillRows.firstOrNull?['subtotal'] as num?)?.toDouble() ?? 0.0;
+      if (originalSubtotal > 0) {
+        remainingGst = (remainingItemsSubtotal / originalSubtotal) * originalGstAmount;
+      }
+    }
+
     final remainingTotal = remainingCount == 0
         ? 0.0
-        : (remainingItemsSubtotal - originalDiscount + originalOtherCharges).clamp(0.0, double.infinity);
+        : (remainingItemsSubtotal - originalDiscount + originalOtherCharges + remainingGst).clamp(0.0, double.infinity);
     final status = remainingCount == 0 ? 'fully_returned' : 'partial_return';
     await txn.update(
       'bills',
@@ -415,6 +439,7 @@ class ReturnRepository {
         'total_amount': remainingTotal,
         'payment_status': status,
         'is_returned': remainingCount == 0 ? 1 : 0,
+        'gst_amount': remainingGst,
       },
       where: 'id = ?',
       whereArgs: [billId],
@@ -704,6 +729,7 @@ class ReturnRepository {
 
   /// Process full bill replace: updates bill items, calculates inventory delta for each product,
   /// logs stock changes, updates bill total, and handles price difference in Cash / Khata.
+  /// Properly creates khata entries for both return and new sale portions.
   Future<void> replaceBill({
     required int billId,
     required int? customerId,
@@ -759,7 +785,58 @@ class ReturnRepository {
         }
       }
 
-      // 2. Insert record into returns table so replace operations appear in Return History
+      // 2. Create khata entry for the RETURN portion (credit to customer)
+      if (customerId != null && totalOriginalReturnedValue > 0.01) {
+        final hasKhataEntries = await _tableExists(txn, 'khata_entries');
+        final hasKhataLedger = await _tableExists(txn, 'khata_ledger');
+
+        double currentBalance = 0.0;
+        if (hasKhataEntries) {
+          final lastEntry = await txn.rawQuery(
+            'SELECT balance_after FROM khata_entries WHERE customer_id = ? ORDER BY date_time DESC, id DESC LIMIT 1',
+            [customerId],
+          );
+          if (lastEntry.isNotEmpty) {
+            currentBalance = (lastEntry.first['balance_after'] as num?)?.toDouble() ?? 0.0;
+          }
+        } else {
+          final cRow = await txn.query('customers', columns: ['total_outstanding'], where: 'id = ?', whereArgs: [customerId]);
+          currentBalance = (cRow.firstOrNull?['total_outstanding'] as num?)?.toDouble() ?? 0.0;
+        }
+        final newBalance = (currentBalance - totalOriginalReturnedValue).clamp(0.0, double.infinity);
+
+        if (hasKhataLedger) {
+          await txn.insert('khata_ledger', {
+            'entry_type': 'credit',
+            'account_name': 'રીટર્ન જમા (બદલી)',
+            'customer_id': customerId,
+            'amount': totalOriginalReturnedValue,
+            'payment_mode': null,
+            'reference_type': 'replace_return',
+            'reference_id': billId,
+            'note': 'Return credit for bill replace: #$billId',
+            'entry_date': today,
+            'created_at': now,
+          });
+        }
+        if (hasKhataEntries) {
+          await txn.insert('khata_entries', {
+            'customer_id': customerId,
+            'related_bill_id': billId,
+            'date_time': DateTime.now().millisecondsSinceEpoch,
+            'type': 'credit',
+            'amount': totalOriginalReturnedValue,
+            'note': 'બદલી વાપસી: બિલ #$billId',
+            'balance_after': newBalance,
+          });
+        }
+        await txn.rawUpdate(
+          'UPDATE customers SET total_outstanding = ? WHERE id = ?',
+          [newBalance, customerId],
+        );
+      }
+
+      // 3. Insert record into returns table so replace operations appear in Return History
       final returnId = await txn.insert('returns', {
         'original_bill_id': billId,
         'customer_id': customerId,

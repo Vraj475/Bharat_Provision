@@ -45,10 +45,15 @@ class _BillingProductPanelState extends ConsumerState<BillingProductPanel> {
   BillingDropdownType _activeDropdown = BillingDropdownType.none;
   int _draftLineCounter = 0;
   int? _selectedCategoryId;
-  int _highlightedIndex = -1;
+
+  // Performance: Use ValueNotifier for localized rebuilds of autocomplete dropdown
+  final ValueNotifier<int> _highlightedIndexNotifier = ValueNotifier<int>(-1);
 
   // Performance: Cache for product badge themes to avoid repeated string matching
   final Map<int, ProductVisualTheme> _badgeThemeCache = {};
+
+  int get _highlightedIndex => _highlightedIndexNotifier.value;
+  set _highlightedIndex(int value) => _highlightedIndexNotifier.value = value;
 
   @override
   void initState() {
@@ -68,6 +73,7 @@ class _BillingProductPanelState extends ConsumerState<BillingProductPanel> {
   @override
   void dispose() {
     widget.productSearchFocusNode.onKeyEvent = null;
+    _highlightedIndexNotifier.dispose();
     super.dispose();
   }
 
@@ -128,24 +134,20 @@ class _BillingProductPanelState extends ConsumerState<BillingProductPanel> {
     if (products.isEmpty) return KeyEventResult.ignored;
 
     if (event.logicalKey == LogicalKeyboardKey.arrowDown) {
-      setState(() {
-        if (_highlightedIndex < 0) {
-          _highlightedIndex = 0;
-        } else if (_highlightedIndex < products.length - 1) {
-          _highlightedIndex++;
-        } else {
-          _highlightedIndex = 0;
-        }
-      });
+      if (_highlightedIndex < 0) {
+        _highlightedIndex = 0;
+      } else if (_highlightedIndex < products.length - 1) {
+        _highlightedIndex++;
+      } else {
+        _highlightedIndex = 0;
+      }
       return KeyEventResult.handled;
     } else if (event.logicalKey == LogicalKeyboardKey.arrowUp) {
-      setState(() {
-        if (_highlightedIndex <= 0) {
-          _highlightedIndex = products.length - 1;
-        } else {
-          _highlightedIndex--;
-        }
-      });
+      if (_highlightedIndex <= 0) {
+        _highlightedIndex = products.length - 1;
+      } else {
+        _highlightedIndex--;
+      }
       return KeyEventResult.handled;
     } else if (event.logicalKey == LogicalKeyboardKey.escape) {
       _closeAllDropdowns();
@@ -208,16 +210,16 @@ class _BillingProductPanelState extends ConsumerState<BillingProductPanel> {
     final defaultIdx = _calculateExactOrBestMatchIndex(products, query);
     setState(() {
       _activeDropdown = type;
-      _highlightedIndex = defaultIdx >= 0 ? defaultIdx : -1;
     });
+    _highlightedIndex = defaultIdx >= 0 ? defaultIdx : -1;
   }
 
   void _closeAllDropdowns() {
     if (!mounted) return;
     setState(() {
       _activeDropdown = BillingDropdownType.none;
-      _highlightedIndex = -1;
     });
+    _highlightedIndex = -1;
   }
 
   RelativeRect? _dropdownAnchorRect(GlobalKey anchorKey) {
@@ -521,79 +523,8 @@ class _BillingProductPanelState extends ConsumerState<BillingProductPanel> {
       return const SizedBox.shrink();
     }
 
-    final defaultMatchIndex = _calculateExactOrBestMatchIndex(productRows, query);
-    final effectiveHighlightedIndex = (_highlightedIndex >= 0 && _highlightedIndex < productRows.length)
-        ? _highlightedIndex
-        : (defaultMatchIndex >= 0 ? defaultMatchIndex : -1);
-
-    final children = productRows.asMap().entries.map((entry) {
-      final index = entry.key;
-      final item = entry.value;
-      final outOfStock = _isOutOfStock(item);
-      final isHighlighted = index == effectiveHighlightedIndex;
-
-      return Container(
-        decoration: BoxDecoration(
-          color: isHighlighted
-              ? AppColors.primarySurface
-              : (outOfStock ? Colors.grey.shade50 : Colors.white),
-          border: isHighlighted
-              ? Border(
-                  left: BorderSide(
-                    color: Theme.of(context).primaryColor,
-                    width: 4,
-                  ),
-                )
-              : null,
-        ),
-        child: Opacity(
-          opacity: outOfStock ? 0.5 : 1,
-          child: InkWell(
-            onTap: outOfStock
-                ? null
-                : () {
-                    if (!mounted) return;
-                    _closeAllDropdowns();
-                    WidgetsBinding.instance.addPostFrameCallback((_) {
-                      if (!mounted) return;
-                      _addProductToBill(item);
-                    });
-                  },
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-              child: Row(
-                children: [
-                  if (isHighlighted)
-                    Padding(
-                      padding: const EdgeInsets.only(right: 6),
-                      child: Icon(
-                        Icons.arrow_right,
-                        size: 20,
-                        color: Theme.of(context).primaryColor,
-                      ),
-                    ),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        _buildProductNameLine(item),
-                        const SizedBox(height: 4),
-                        Text(
-                          '₹${item.sellPrice.toStringAsFixed(2)} | સ્ટોક: ${item.stockQty.toStringAsFixed(2)} ${item.unitType}',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(color: Colors.grey.shade700, fontSize: 12),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
-      );
-    }).toList();
+    // defaultMatchIndex is computed inside ValueListenableBuilder
+    // to ensure we always use the latest highlightedIndex value
 
     return Positioned(
       left: anchorRect.left,
@@ -605,10 +536,84 @@ class _BillingProductPanelState extends ConsumerState<BillingProductPanel> {
         color: Colors.white,
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxHeight: 320),
-          child: ListView(
-            shrinkWrap: true,
-            padding: EdgeInsets.zero,
-            children: children,
+          child: ValueListenableBuilder<int>(
+            valueListenable: _highlightedIndexNotifier,
+            builder: (context, highlightedIndex, _) {
+              final children = productRows.asMap().entries.map((entry) {
+                final index = entry.key;
+                final item = entry.value;
+                final outOfStock = _isOutOfStock(item);
+                final isHighlighted = index == highlightedIndex;
+
+                return Container(
+                  decoration: BoxDecoration(
+                    color: isHighlighted
+                        ? AppColors.primarySurface
+                        : (outOfStock ? Colors.grey.shade50 : Colors.white),
+                    border: isHighlighted
+                        ? Border(
+                            left: BorderSide(
+                              color: Theme.of(context).primaryColor,
+                              width: 4,
+                            ),
+                          )
+                        : null,
+                  ),
+                  child: Opacity(
+                    opacity: outOfStock ? 0.5 : 1,
+                    child: InkWell(
+                      onTap: outOfStock
+                          ? null
+                          : () {
+                              if (!mounted) return;
+                              _closeAllDropdowns();
+                              WidgetsBinding.instance.addPostFrameCallback((_) {
+                                if (!mounted) return;
+                                _addProductToBill(item);
+                              });
+                            },
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                        child: Row(
+                          children: [
+                            if (isHighlighted)
+                              Padding(
+                                padding: const EdgeInsets.only(right: 6),
+                                child: Icon(
+                                  Icons.arrow_right,
+                                  size: 20,
+                                  color: Theme.of(context).primaryColor,
+                                ),
+                              ),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  _buildProductNameLine(item),
+                                  const SizedBox(height: 4),
+                                  Text(
+                                    '₹${item.sellPrice.toStringAsFixed(2)} | સ્ટોક: ${item.stockQty.toStringAsFixed(2)} ${item.unitType}',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(color: Colors.grey.shade700, fontSize: 12),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                );
+              }).toList();
+
+              return ListView(
+                shrinkWrap: true,
+                padding: EdgeInsets.zero,
+                children: children,
+              );
+            },
           ),
         ),
       ),

@@ -60,8 +60,14 @@ class _MobileExpressBillingViewState
   Timer? _debounceTimer;
   List<Product> _searchResults = [];
   bool _isSearching = false;
-  bool _showDropdown = false;
-  int _highlightedIndex = -1;
+
+  // Performance: Use ValueNotifier for localized rebuilds of autocomplete overlay
+  final ValueNotifier<bool> _showDropdownNotifier = ValueNotifier<bool>(false);
+  final ValueNotifier<int> _highlightedIndexNotifier = ValueNotifier<int>(-1);
+
+  bool get _showDropdown => _showDropdownNotifier.value;
+  int get _highlightedIndex => _highlightedIndexNotifier.value;
+  set _highlightedIndex(int value) => _highlightedIndexNotifier.value = value;
 
   @override
   void initState() {
@@ -77,6 +83,8 @@ class _MobileExpressBillingViewState
     _searchController.dispose();
     _searchFocusNode.onKeyEvent = null;
     _searchFocusNode.dispose();
+    _showDropdownNotifier.dispose();
+    _highlightedIndexNotifier.dispose();
     super.dispose();
   }
 
@@ -86,22 +94,18 @@ class _MobileExpressBillingViewState
     }
 
     if (event.logicalKey == LogicalKeyboardKey.arrowDown) {
-      setState(() {
-        if (_highlightedIndex < _searchResults.length - 1) {
-          _highlightedIndex++;
-        } else {
-          _highlightedIndex = 0;
-        }
-      });
+      if (_highlightedIndex < _searchResults.length - 1) {
+        _highlightedIndex++;
+      } else {
+        _highlightedIndex = 0;
+      }
       return KeyEventResult.handled;
     } else if (event.logicalKey == LogicalKeyboardKey.arrowUp) {
-      setState(() {
-        if (_highlightedIndex > 0) {
-          _highlightedIndex--;
-        } else {
-          _highlightedIndex = _searchResults.length - 1;
-        }
-      });
+      if (_highlightedIndex > 0) {
+        _highlightedIndex--;
+      } else {
+        _highlightedIndex = _searchResults.length - 1;
+      }
       return KeyEventResult.handled;
     } else if (event.logicalKey == LogicalKeyboardKey.enter ||
         event.logicalKey == LogicalKeyboardKey.numpadEnter) {
@@ -112,10 +116,8 @@ class _MobileExpressBillingViewState
         return KeyEventResult.handled;
       }
     } else if (event.logicalKey == LogicalKeyboardKey.escape) {
-      setState(() {
-        _showDropdown = false;
-        _highlightedIndex = -1;
-      });
+      _showDropdownNotifier.value = false;
+      _highlightedIndexNotifier.value = -1;
       return KeyEventResult.handled;
     }
 
@@ -126,33 +128,29 @@ class _MobileExpressBillingViewState
     final query = _searchController.text.trim();
     if (query.isEmpty) {
       _debounceTimer?.cancel();
-      setState(() {
-        _searchResults = [];
-        _isSearching = false;
-        _showDropdown = false;
-        _highlightedIndex = -1;
-      });
+      _searchResults = [];
+      _isSearching = false;
+      _showDropdownNotifier.value = false;
+      _highlightedIndexNotifier.value = -1;
       return;
     }
 
     _debounceTimer?.cancel();
     _debounceTimer = Timer(const Duration(milliseconds: 150), () async {
       if (!mounted) return;
-      setState(() => _isSearching = true);
+      _isSearching = true;
       try {
         final repo = ref.read(itemRepositoryProvider);
         final results = await repo.search(query, lowStockOnly: false);
         if (mounted) {
-          setState(() {
-            _searchResults = results;
-            _isSearching = false;
-            _showDropdown = true;
-            _highlightedIndex = -1;
-          });
+          _searchResults = results;
+          _isSearching = false;
+          _showDropdownNotifier.value = true;
+          _highlightedIndexNotifier.value = -1;
         }
       } catch (_) {
         if (mounted) {
-          setState(() => _isSearching = false);
+          _isSearching = false;
         }
       }
     });
@@ -220,10 +218,8 @@ class _MobileExpressBillingViewState
     }
 
     _searchController.clear();
-    setState(() {
-      _showDropdown = false;
-      _searchResults = [];
-    });
+    _searchResults = [];
+    _showDropdownNotifier.value = false;
   }
 
   Future<void> _editLineWithWeightDialog(int index) async {
@@ -481,7 +477,8 @@ class _MobileExpressBillingViewState
                           icon: const Icon(Icons.clear, size: 18),
                           onPressed: () {
                             _searchController.clear();
-                            setState(() => _showDropdown = false);
+                            _showDropdownNotifier.value = false;
+                            _searchResults = [];
                           },
                         )
                       : null,
@@ -1009,100 +1006,110 @@ class _MobileExpressBillingViewState
         ),
 
         // ── AUTOCOMPLETE SEARCH RESULTS OVERLAY ──
-        if (_showDropdown)
-          Positioned(
-            top: 96,
-            left: 12,
-            right: 12,
-            child: Material(
-              elevation: 8,
-              borderRadius: BorderRadius.circular(10),
-              child: Container(
-                constraints: BoxConstraints(
-                  maxHeight: (MediaQuery.sizeOf(context).height * 0.35)
-                      .clamp(160.0, 280.0),
-                ),
-                decoration: BoxDecoration(
-                  color: Colors.white,
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(color: Colors.grey.shade300),
-                ),
-                child: _isSearching
-                    ? const Padding(
-                        padding: EdgeInsets.all(16),
-                        child: Center(
-                          child: SizedBox(
-                            width: 24,
-                            height: 24,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          ),
-                        ),
-                      )
-                    : _searchResults.isEmpty
-                        ? Padding(
-                            padding: const EdgeInsets.all(16),
-                            child: Center(
-                              child: Text(
-                                '"${_searchController.text}" માટે કોઈ ઉત્પાદન મળ્યું નથી',
-                                style: const TextStyle(color: Colors.grey),
-                              ),
+        ValueListenableBuilder<bool>(
+          valueListenable: _showDropdownNotifier,
+          builder: (context, showDropdown, _) {
+            if (!showDropdown) return const SizedBox.shrink();
+            return Positioned(
+              top: 96,
+              left: 12,
+              right: 12,
+              child: Material(
+                elevation: 8,
+                borderRadius: BorderRadius.circular(10),
+                child: Container(
+                  constraints: BoxConstraints(
+                    maxHeight: (MediaQuery.sizeOf(context).height * 0.35)
+                        .clamp(160.0, 280.0),
+                  ),
+                  decoration: BoxDecoration(
+                    color: Colors.white,
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: Colors.grey.shade300),
+                  ),
+                  child: _isSearching
+                      ? const Padding(
+                          padding: EdgeInsets.all(16),
+                          child: Center(
+                            child: SizedBox(
+                              width: 24,
+                              height: 24,
+                              child: CircularProgressIndicator(strokeWidth: 2),
                             ),
-                          )
-                        : ListView.separated(
-                            shrinkWrap: true,
-                            padding: EdgeInsets.zero,
-                            itemCount: _searchResults.length,
-                            separatorBuilder: (_, __) =>
-                                const Divider(height: 1),
-                            itemBuilder: (ctx, i) {
-                              final item = _searchResults[i];
-                              final isHighlighted = i == _highlightedIndex;
-                              return Container(
-                                decoration: BoxDecoration(
-                                  color: isHighlighted
-                                      ? AppColors.primarySurface
-                                      : null,
-                                  border: isHighlighted
-                                      ? Border(
-                                          left: BorderSide(
-                                            color: Theme.of(context).primaryColor,
-                                            width: 4,
-                                          ),
-                                        )
-                                      : null,
-                                ),
-                                child: ListTile(
-                                  dense: true,
-                                  leading: isHighlighted
-                                      ? Icon(
-                                          Icons.arrow_right,
-                                          color: Theme.of(context).primaryColor,
-                                          size: 24,
-                                        )
-                                      : null,
-                                  title: Text(
-                                    item.nameGujarati,
-                                    style: const TextStyle(
-                                      fontWeight: FontWeight.bold,
-                                    ),
-                                  ),
-                                  subtitle: Text(
-                                    '₹${item.sellPrice.toStringAsFixed(2)} / ${item.unitType}'
-                                    '  •  સ્ટોક: ${item.stockQty % 1 == 0 ? item.stockQty.toInt() : item.stockQty.toStringAsFixed(2)}',
-                                  ),
-                                  trailing: const Icon(
-                                    Icons.add_circle,
-                                    color: AppColors.primary,
-                                    size: 24,
-                                  ),
-                                  onTap: () => _promptAndAddProduct(item),
-                                ),
-                              );
-                            },
                           ),
+                        )
+                      : _searchResults.isEmpty
+                          ? Padding(
+                              padding: const EdgeInsets.all(16),
+                              child: Center(
+                                child: Text(
+                                  '"${_searchController.text}" માટે કોઈ ઉત્પાદન મળ્યું નથી',
+                                  style: const TextStyle(color: Colors.grey),
+                                ),
+                              ),
+                            )
+                          : ValueListenableBuilder<int>(
+                              valueListenable: _highlightedIndexNotifier,
+                              builder: (context, highlightedIndex, _) {
+                                return ListView.separated(
+                                  shrinkWrap: true,
+                                  padding: EdgeInsets.zero,
+                                  itemCount: _searchResults.length,
+                                  separatorBuilder: (_, __) =>
+                                      const Divider(height: 1),
+                                  itemBuilder: (ctx, i) {
+                                    final item = _searchResults[i];
+                                    final isHighlighted = i == highlightedIndex;
+                                    return Container(
+                                      decoration: BoxDecoration(
+                                        color: isHighlighted
+                                            ? AppColors.primarySurface
+                                            : null,
+                                        border: isHighlighted
+                                            ? Border(
+                                                left: BorderSide(
+                                                  color: Theme.of(context).primaryColor,
+                                                  width: 4,
+                                                ),
+                                              )
+                                            : null,
+                                      ),
+                                      child: ListTile(
+                                        dense: true,
+                                        leading: isHighlighted
+                                            ? Icon(
+                                                Icons.arrow_right,
+                                                color: Theme.of(context).primaryColor,
+                                                size: 24,
+                                              )
+                                            : null,
+                                        title: Text(
+                                          item.nameGujarati,
+                                          style: const TextStyle(
+                                            fontWeight: FontWeight.bold,
+                                          ),
+                                        ),
+                                        subtitle: Text(
+                                          '₹${item.sellPrice.toStringAsFixed(2)} / ${item.unitType}'
+                                          '  •  સ્ટોક: ${item.stockQty % 1 == 0 ? item.stockQty.toInt() : item.stockQty.toStringAsFixed(2)}',
+                                        ),
+                                        trailing: const Icon(
+                                          Icons.add_circle,
+                                          color: AppColors.primary,
+                                          size: 24,
+                                        ),
+                                        onTap: () => _promptAndAddProduct(item),
+                                      ),
+                                    );
+                                  },
+                                );
+                              },
+                            ),
+                ),
               ),
-            ),
-          ),
+            );
+          },
+        ),
       ],
     );
   }

@@ -367,7 +367,12 @@ class _ProductDropdownState extends State<_ProductDropdown> {
   OverlayEntry? _overlay;
   final _key = GlobalKey();
   List<Product> _filtered = [];
-  int _highlightedIndex = -1;
+
+  // Performance: Use ValueNotifier for localized rebuilds of autocomplete overlay
+  final ValueNotifier<int> _highlightedIndexNotifier = ValueNotifier<int>(-1);
+
+  int get _highlightedIndex => _highlightedIndexNotifier.value;
+  set _highlightedIndex(int value) => _highlightedIndexNotifier.value = value;
 
   @override
   void initState() {
@@ -384,6 +389,7 @@ class _ProductDropdownState extends State<_ProductDropdown> {
     _focusNode.onKeyEvent = null;
     _focusNode.dispose();
     _ctrl.dispose();
+    _highlightedIndexNotifier.dispose();
     super.dispose();
   }
 
@@ -399,23 +405,19 @@ class _ProductDropdownState extends State<_ProductDropdown> {
     }
 
     if (event.logicalKey == LogicalKeyboardKey.arrowDown) {
-      setState(() {
-        if (_highlightedIndex < _filtered.length - 1) {
-          _highlightedIndex++;
-        } else {
-          _highlightedIndex = 0;
-        }
-      });
+      if (_highlightedIndex < _filtered.length - 1) {
+        _highlightedIndex++;
+      } else {
+        _highlightedIndex = 0;
+      }
       _overlay?.markNeedsBuild();
       return KeyEventResult.handled;
     } else if (event.logicalKey == LogicalKeyboardKey.arrowUp) {
-      setState(() {
-        if (_highlightedIndex > 0) {
-          _highlightedIndex--;
-        } else {
-          _highlightedIndex = _filtered.length - 1;
-        }
-      });
+      if (_highlightedIndex > 0) {
+        _highlightedIndex--;
+      } else {
+        _highlightedIndex = _filtered.length - 1;
+      }
       _overlay?.markNeedsBuild();
       return KeyEventResult.handled;
     } else if (event.logicalKey == LogicalKeyboardKey.enter ||
@@ -453,49 +455,54 @@ class _ProductDropdownState extends State<_ProductDropdown> {
           borderRadius: BorderRadius.circular(8),
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxHeight: 200),
-            child: ListView.builder(
-              shrinkWrap: true,
-              itemCount: items.length,
-              itemBuilder: (_, i) {
-                final isHighlighted = i == _highlightedIndex;
-                return Container(
-                  decoration: BoxDecoration(
-                    color: isHighlighted ? AppColors.primarySurface : null,
-                    border: isHighlighted
-                        ? Border(
-                            left: BorderSide(
-                              color: Theme.of(context).primaryColor,
-                              width: 4,
-                            ),
-                          )
-                        : null,
-                  ),
-                  child: ListTile(
-                    dense: true,
-                    leading: isHighlighted
-                        ? Icon(
-                            Icons.arrow_right,
-                            color: Theme.of(context).primaryColor,
-                            size: 24,
-                          )
-                        : null,
-                    title: Text(
-                      items[i].nameGujarati,
-                      style: TextStyle(
-                        fontWeight:
-                            isHighlighted ? FontWeight.bold : FontWeight.normal,
+            child: ValueListenableBuilder<int>(
+              valueListenable: _highlightedIndexNotifier,
+              builder: (context, highlightedIndex, _) {
+                return ListView.builder(
+                  shrinkWrap: true,
+                  itemCount: items.length,
+                  itemBuilder: (_, i) {
+                    final isHighlighted = i == highlightedIndex;
+                    return Container(
+                      decoration: BoxDecoration(
+                        color: isHighlighted ? AppColors.primarySurface : null,
+                        border: isHighlighted
+                            ? Border(
+                                left: BorderSide(
+                                  color: Theme.of(context).primaryColor,
+                                  width: 4,
+                                ),
+                              )
+                            : null,
                       ),
-                    ),
-                    subtitle: Text(
-                      'સ્ટોક: ${items[i].stockQty.toStringAsFixed(1)}',
-                      style: const TextStyle(fontSize: 11),
-                    ),
-                    onTap: () {
-                      _ctrl.text = items[i].nameGujarati;
-                      widget.onChanged(items[i]);
-                      _removeOverlay();
-                    },
-                  ),
+                      child: ListTile(
+                        dense: true,
+                        leading: isHighlighted
+                            ? Icon(
+                                Icons.arrow_right,
+                                color: Theme.of(context).primaryColor,
+                                size: 24,
+                              )
+                            : null,
+                        title: Text(
+                          items[i].nameGujarati,
+                          style: TextStyle(
+                            fontWeight:
+                                isHighlighted ? FontWeight.bold : FontWeight.normal,
+                          ),
+                        ),
+                        subtitle: Text(
+                          'સ્ટોક: ${items[i].stockQty.toStringAsFixed(1)}',
+                          style: const TextStyle(fontSize: 11),
+                        ),
+                        onTap: () {
+                          _ctrl.text = items[i].nameGujarati;
+                          widget.onChanged(items[i]);
+                          _removeOverlay();
+                        },
+                      ),
+                    );
+                  },
                 );
               },
             ),

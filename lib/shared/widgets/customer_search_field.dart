@@ -50,8 +50,15 @@ class _CustomerSearchFieldState extends ConsumerState<CustomerSearchField> {
   final List<_CustomerSearchResult> _results = [];
   Timer? _searchDebounce;
   int _searchToken = 0;
-  int _highlightedIndex = -1;
-  bool _isDropdownOpen = false;
+
+  // Performance: Use ValueNotifier for localized rebuilds of autocomplete dropdown
+  final ValueNotifier<int> _highlightedIndexNotifier = ValueNotifier<int>(-1);
+  final ValueNotifier<bool> _isDropdownOpenNotifier = ValueNotifier<bool>(false);
+
+  int get _highlightedIndex => _highlightedIndexNotifier.value;
+  set _highlightedIndex(int value) => _highlightedIndexNotifier.value = value;
+  bool get _isDropdownOpen => _isDropdownOpenNotifier.value;
+  set _isDropdownOpen(bool value) => _isDropdownOpenNotifier.value = value;
 
   @override
   void initState() {
@@ -97,6 +104,8 @@ class _CustomerSearchFieldState extends ConsumerState<CustomerSearchField> {
       _textFocusNode.dispose();
     }
     _keyboardFocusNode.dispose();
+    _highlightedIndexNotifier.dispose();
+    _isDropdownOpenNotifier.dispose();
     super.dispose();
   }
 
@@ -106,11 +115,9 @@ class _CustomerSearchFieldState extends ConsumerState<CustomerSearchField> {
     }
 
     if (!_textFocusNode.hasFocus) {
-      setState(() {
-        _isDropdownOpen = false;
-        _results.clear();
-        _highlightedIndex = -1;
-      });
+      _isDropdownOpen = false;
+      _results.clear();
+      _highlightedIndex = -1;
     }
   }
 
@@ -122,11 +129,9 @@ class _CustomerSearchFieldState extends ConsumerState<CustomerSearchField> {
       if (!mounted) {
         return;
       }
-      setState(() {
-        _results.clear();
-        _isDropdownOpen = false;
-        _highlightedIndex = -1;
-      });
+      _results.clear();
+      _isDropdownOpen = false;
+      _highlightedIndex = -1;
       return;
     }
 
@@ -157,13 +162,11 @@ class _CustomerSearchFieldState extends ConsumerState<CustomerSearchField> {
             )
             .toList();
 
-        setState(() {
-          _results
-            ..clear()
-            ..addAll(nextResults);
-          _isDropdownOpen = _results.isNotEmpty;
-          _highlightedIndex = _results.isEmpty ? -1 : 0;
-        });
+        _results
+          ..clear()
+          ..addAll(nextResults);
+        _isDropdownOpen = _results.isNotEmpty;
+        _highlightedIndex = _results.isEmpty ? -1 : 0;
       } catch (error) {
         if (kDebugMode) {
           debugPrint('CUSTOMER SEARCH ERROR: $error');
@@ -171,21 +174,17 @@ class _CustomerSearchFieldState extends ConsumerState<CustomerSearchField> {
         if (!mounted || token != _searchToken) {
           return;
         }
-        setState(() {
-          _results.clear();
-          _isDropdownOpen = false;
-          _highlightedIndex = -1;
-        });
+        _results.clear();
+        _isDropdownOpen = false;
+        _highlightedIndex = -1;
       }
     });
   }
 
   void _clearResults() {
-    setState(() {
-      _results.clear();
-      _isDropdownOpen = false;
-      _highlightedIndex = -1;
-    });
+    _results.clear();
+    _isDropdownOpen = false;
+    _highlightedIndex = -1;
   }
 
   void _selectCustomer(_CustomerSearchResult customer) {
@@ -197,11 +196,9 @@ class _CustomerSearchFieldState extends ConsumerState<CustomerSearchField> {
       text: customer.nameGujarati,
       selection: TextSelection.collapsed(offset: customer.nameGujarati.length),
     );
-    setState(() {
-      _results.clear();
-      _isDropdownOpen = false;
-      _highlightedIndex = -1;
-    });
+    _results.clear();
+    _isDropdownOpen = false;
+    _highlightedIndex = -1;
     widget.onCustomerSelected(customer.id, customer.nameGujarati);
     _textFocusNode.unfocus();
   }
@@ -211,17 +208,15 @@ class _CustomerSearchFieldState extends ConsumerState<CustomerSearchField> {
       return;
     }
 
-    setState(() {
-      final next = _highlightedIndex + delta;
-      if (next < 0) {
-        _highlightedIndex = _results.length - 1;
-      } else if (next >= _results.length) {
-        _highlightedIndex = 0;
-      } else {
-        _highlightedIndex = next;
-      }
-      _isDropdownOpen = true;
-    });
+    final next = _highlightedIndex + delta;
+    if (next < 0) {
+      _highlightedIndex = _results.length - 1;
+    } else if (next >= _results.length) {
+      _highlightedIndex = 0;
+    } else {
+      _highlightedIndex = next;
+    }
+    _isDropdownOpen = true;
   }
 
   KeyEventResult _handleKeyEvent(KeyEvent event) {
@@ -300,96 +295,106 @@ class _CustomerSearchFieldState extends ConsumerState<CustomerSearchField> {
             }
           },
         ),
-        if (_isDropdownOpen && _results.isNotEmpty)
-          Material(
-            elevation: 8,
-            color: Colors.white,
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxHeight: 240),
-              child: ListView.separated(
-                shrinkWrap: true,
-                itemCount: _results.length,
-                separatorBuilder: (context, separatorIndex) =>
-                    const Divider(height: 1),
-                itemBuilder: (context, index) {
-                  final customer = _results[index];
-                  final highlighted = index == _highlightedIndex;
-                  return InkWell(
-                    onTap: () => _selectCustomer(customer),
-                    child: Container(
-                      decoration: BoxDecoration(
-                        color: highlighted ? AppColors.primarySurface : null,
-                        border: highlighted
-                            ? Border(
-                                left: BorderSide(
-                                  color: Theme.of(context).primaryColor,
-                                  width: 4,
-                                ),
-                              )
-                            : null,
-                      ),
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 12,
-                        vertical: 10,
-                      ),
-                        child: Row(
-                          children: [
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    customer.nameGujarati,
-                                    style: const TextStyle(
-                                      fontWeight: FontWeight.bold,
-                                      fontSize: 16,
-                                    ),
-                                  ),
-                                  if ((customer.phone ?? '').trim().isNotEmpty)
-                                    Padding(
-                                      padding: const EdgeInsets.only(top: 4),
-                                      child: Text(
-                                        customer.phone!,
+        ValueListenableBuilder<bool>(
+          valueListenable: _isDropdownOpenNotifier,
+          builder: (context, isDropdownOpen, _) {
+            if (!isDropdownOpen || _results.isEmpty) return const SizedBox.shrink();
+            return Material(
+              elevation: 8,
+              color: Colors.white,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxHeight: 240),
+                child: ValueListenableBuilder<int>(
+                  valueListenable: _highlightedIndexNotifier,
+                  builder: (context, highlightedIndex, _) {
+                    return ListView.separated(
+                      shrinkWrap: true,
+                      itemCount: _results.length,
+                      separatorBuilder: (context, separatorIndex) =>
+                          const Divider(height: 1),
+                      itemBuilder: (context, index) {
+                        final customer = _results[index];
+                        final highlighted = index == highlightedIndex;
+                        return InkWell(
+                          onTap: () => _selectCustomer(customer),
+                          child: Container(
+                            decoration: BoxDecoration(
+                              color: highlighted ? AppColors.primarySurface : null,
+                              border: highlighted
+                                  ? Border(
+                                      left: BorderSide(
+                                        color: Theme.of(context).primaryColor,
+                                        width: 4,
+                                      ),
+                                    )
+                                  : null,
+                            ),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 10,
+                            ),
+                            child: Row(
+                              children: [
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        customer.nameGujarati,
                                         style: const TextStyle(
-                                          color: Colors.grey,
-                                          fontSize: 12,
+                                          fontWeight: FontWeight.bold,
+                                          fontSize: 16,
                                         ),
                                       ),
+                                      if ((customer.phone ?? '').trim().isNotEmpty)
+                                        Padding(
+                                          padding: const EdgeInsets.only(top: 4),
+                                          child: Text(
+                                            customer.phone!,
+                                            style: const TextStyle(
+                                              color: Colors.grey,
+                                              fontSize: 12,
+                                            ),
+                                          ),
+                                        ),
+                                    ],
+                                  ),
+                                ),
+                                if (customer.totalOutstanding > 0)
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 8,
+                                      vertical: 4,
                                     ),
-                                ],
-                              ),
+                                    decoration: BoxDecoration(
+                                      color: Colors.orange.shade100,
+                                      border: Border.all(
+                                        color: Colors.orange.shade700,
+                                      ),
+                                      borderRadius: BorderRadius.circular(12),
+                                    ),
+                                    child: Text(
+                                      'ઉધાર ₹${customer.totalOutstanding.toStringAsFixed(0)}',
+                                      style: TextStyle(
+                                        color: Colors.orange.shade700,
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.bold,
+                                      ),
+                                    ),
+                                  ),
+                              ],
                             ),
-                            if (customer.totalOutstanding > 0)
-                              Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 8,
-                                  vertical: 4,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: Colors.orange.shade100,
-                                  border: Border.all(
-                                    color: Colors.orange.shade700,
-                                  ),
-                                  borderRadius: BorderRadius.circular(12),
-                                ),
-                                child: Text(
-                                  'ઉધાર ₹${customer.totalOutstanding.toStringAsFixed(0)}',
-                                  style: TextStyle(
-                                    color: Colors.orange.shade700,
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.bold,
-                                  ),
-                                ),
-                              ),
-                          ],
-                        ),
-                      ),
+                          ),
+                        );
+                      },
                     );
                   },
                 ),
               ),
-            ),
-        ],
-      );
+            );
+          },
+        ),
+      ],
+    );
   }
 }

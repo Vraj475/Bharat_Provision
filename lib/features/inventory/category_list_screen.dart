@@ -15,8 +15,97 @@ import 'inventory_providers.dart';
 class CategoryListScreen extends ConsumerWidget {
   const CategoryListScreen({super.key});
 
+  // Performance: Static cache for product badge themes (shared across instances)
+  static final Map<int, ProductVisualTheme> _badgeThemeCache = {};
+
+  static ProductVisualTheme _getCachedTheme(Product item) {
+    final itemId = item.id ?? item.hashCode;
+    return _badgeThemeCache.putIfAbsent(itemId, () => getProductVisualTheme(item.nameGujarati));
+  }
+
   Widget _buildProductIcon(Product item) {
-    return buildRealisticProductBadge(item, size: 40, showStockIndicator: true);
+    final theme = _getCachedTheme(item);
+    return _buildCachedProductBadge(item, theme, size: 40);
+  }
+
+  Widget _buildCachedProductBadge(Product item, ProductVisualTheme theme, {double size = 44}) {
+    final isOutOfStock = item.stockQty <= 0;
+    final isLowStock = !isOutOfStock && item.isLowStock;
+
+    final indicatorColor = isOutOfStock
+        ? const Color(0xFFDC2626)
+        : (isLowStock ? const Color(0xFFD97706) : const Color(0xFF16A34A));
+
+    return SizedBox(
+      width: size,
+      height: size,
+      child: Stack(
+        clipBehavior: Clip.none,
+        children: [
+          Container(
+            width: size,
+            height: size,
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: [
+                  theme.gradientStart,
+                  theme.gradientEnd,
+                ],
+              ),
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(
+                color: theme.borderColor.withValues(alpha: 0.45),
+                width: 1.4,
+              ),
+              boxShadow: [
+                BoxShadow(
+                  color: theme.shadowColor.withValues(alpha: 0.14),
+                  blurRadius: 4,
+                  offset: const Offset(0, 2),
+                ),
+                const BoxShadow(
+                  color: Colors.white,
+                  blurRadius: 1,
+                  offset: Offset(-0.5, -0.5),
+                ),
+              ],
+            ),
+            child: Center(
+              child: Icon(
+                theme.icon,
+                size: size * 0.52,
+                color: theme.iconColor,
+              ),
+            ),
+          ),
+          Positioned(
+            right: -2,
+            bottom: -2,
+            child: Container(
+              width: 11,
+              height: 11,
+              decoration: BoxDecoration(
+                color: indicatorColor,
+                shape: BoxShape.circle,
+                border: Border.all(
+                  color: Colors.white,
+                  width: 1.8,
+                ),
+                boxShadow: [
+                  BoxShadow(
+                    color: indicatorColor.withValues(alpha: 0.4),
+                    blurRadius: 3,
+                    offset: const Offset(0, 1),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
   }
 
   @override
